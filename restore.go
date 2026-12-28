@@ -11,9 +11,9 @@ import (
 
 // Restore is a one-shot restore from the replica (configured via
 // WithReplicaURL) into outputPath. It refuses to overwrite an existing file
-// unless force is true; with force the .db, .db-wal and .db-shm files are
-// removed first to give SQLite a clean slate. Used by ops scripts and the
-// `firehose restore` subcommand.
+// unless force is true. The replica is first restored into a temporary file
+// next to outputPath, so a failed restore leaves an existing database
+// untouched. Used by ops scripts and the `firehose restore` subcommand.
 func Restore(ctx context.Context, outputPath string, force bool, opts ...Option) error {
 	cfg := apply(opts)
 	if cfg.replicaURL == "" {
@@ -25,11 +25,8 @@ func Restore(ctx context.Context, outputPath string, force bool, opts ...Option)
 		if !force {
 			return fmt.Errorf("%w: %s (pass force=true to overwrite)", ErrExists, outputPath)
 		}
-		if err := removeDBFiles(outputPath); err != nil {
-			return fmt.Errorf("clear destination: %w", err)
-		}
 	case errors.Is(err, os.ErrNotExist):
-		// ok — nothing to clear
+		// ok — nothing to replace
 	default:
 		return fmt.Errorf("unexpected error opening path: %s (%w)", outputPath, err)
 	}
@@ -38,8 +35,15 @@ func Restore(ctx context.Context, outputPath string, force bool, opts ...Option)
 	if err != nil {
 		return err
 	}
+
+	tmpPath := outputPath + ".restore"
+	if err := os.Remove(tmpPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear leftover restore file: %w", err)
+	}
+	defer os.Remove(tmpPath) // no-op after a successful rename
+
 	opt := litestream.NewRestoreOptions()
-	opt.OutputPath = outputPath
+	opt.OutputPath = tmpPath
 	if err := db.Replica.Restore(ctx, opt); err != nil {
 		// litestream reports an empty replica as either error, depending
 		// on the client.
@@ -48,15 +52,25 @@ func Restore(ctx context.Context, outputPath string, force bool, opts ...Option)
 		}
 		return fmt.Errorf("restore: %w", err)
 	}
+
+	if err := replaceDB(tmpPath, outputPath, db.MetaPath()); err != nil {
+		return fmt.Errorf("replace destination: %w", err)
+	}
 	cfg.logger.Info("restored", "path", outputPath, "replica", cfg.replicaURL)
 	return nil
 }
 
-func removeDBFiles(path string) error {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+// replaceDB moves the restored file at tmpPath to path. The old WAL, SHM
+// and litestream state belong to the database being replaced, so they are
+// removed first to give SQLite and litestream a clean slate.
+func replaceDB(tmpPath, path, metaPath string) error {
+	for _, stale := range []string{path + "-wal", path + "-shm"} {
+		if err := os.Remove(stale); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	return nil
+	if err := os.RemoveAll(metaPath); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

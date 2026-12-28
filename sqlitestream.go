@@ -44,7 +44,10 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 		}
 		store := litestream.NewStore([]*litestream.DB{ldb}, litestream.DefaultCompactionLevels)
 		store.Logger = cfg.logger
+		// NewStore points the db at slog.Default; put the caller's logger back.
+		ldb.SetLogger(cfg.logger)
 		if err := store.Open(ctx); err != nil {
+			_ = store.Close(ctx) // stop whatever did start
 			return nil, fmt.Errorf("open litestream store: %w", err)
 		}
 		out.ldb = ldb
@@ -58,6 +61,12 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	out.sql = db
+
+	// sql.Open does not touch the file; ping so a bad path fails here.
+	if err := db.PingContext(ctx); err != nil {
+		_ = out.Close(ctx)
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
 	return out, nil
 }
 
@@ -97,9 +106,10 @@ func (d *DB) SyncStatus(ctx context.Context) (litestream.SyncStatus, error) {
 	return d.ldb.SyncStatus(ctx)
 }
 
-// Close flushes any pending WAL to S3 (when replication is on), stops the
-// replicator, and closes the SQL handle. All three steps always run; a
-// failed flush is returned, joined with any other error.
+// Close closes the SQL handle, flushes any pending WAL to S3 (when
+// replication is on), and stops the replicator. The SQL handle goes first,
+// so no write can land after the final flush. All three steps always run;
+// a failed flush is returned, joined with any other error.
 //
 // Pass a fresh context — the daemon's main context is typically already
 // cancelled by shutdown time, and a cancelled context aborts the flush.
@@ -107,11 +117,11 @@ func (d *DB) Close(ctx context.Context) error {
 	if d == nil {
 		return nil
 	}
-	lerr := d.closeLitestream(ctx)
 	var serr error
 	if d.sql != nil {
 		serr = d.sql.Close()
 	}
+	lerr := d.closeLitestream(ctx)
 	return errors.Join(lerr, serr)
 }
 
