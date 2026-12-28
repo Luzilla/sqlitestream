@@ -1,6 +1,7 @@
 package sqlitestream_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,6 +85,24 @@ func TestSuite(t *testing.T) {
 
 		_, err = db.SyncStatus(t.Context())
 		assert.NoError(t, err)
+	})
+
+	// A final flush that fails is returned by Close, not only logged.
+	t.Run("CloseReturnsFailedFlush", func(t *testing.T) {
+		replicaURL := "file://" + filepath.Join(t.TempDir(), "replica")
+		db, err := sqlitestream.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"),
+			sqlitestream.WithReplicaURL(replicaURL))
+		require.NoError(t, err)
+
+		_, err = db.DB().Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`)
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		err = db.Close(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "final flush")
 	})
 
 	t.Run("restore", func(t *testing.T) {
