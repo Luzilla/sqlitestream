@@ -1,7 +1,9 @@
 package sqlitestream_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -85,6 +87,24 @@ func TestSuite(t *testing.T) {
 
 		_, err = db.SyncStatus(t.Context())
 		assert.NoError(t, err)
+	})
+
+	// WithLogger also receives litestream's own logs (here: the upload).
+	t.Run("WithLogger", func(t *testing.T) {
+		var out bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+		replicaURL := "file://" + filepath.Join(t.TempDir(), "replica")
+		db, err := sqlitestream.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"),
+			sqlitestream.WithReplicaURL(replicaURL),
+			sqlitestream.WithLogger(logger))
+		require.NoError(t, err)
+
+		_, err = db.DB().Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close(t.Context())) // flushes, stops all logging
+
+		assert.Contains(t, out.String(), "ltx file uploaded")
 	})
 
 	// A final flush that fails is returned by Close, not only logged.

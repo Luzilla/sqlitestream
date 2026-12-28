@@ -44,6 +44,8 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 		}
 		store := litestream.NewStore([]*litestream.DB{ldb}, litestream.DefaultCompactionLevels)
 		store.Logger = cfg.logger
+		// NewStore points the db at slog.Default; put the caller's logger back.
+		ldb.SetLogger(cfg.logger)
 		if err := store.Open(ctx); err != nil {
 			return nil, fmt.Errorf("open litestream store: %w", err)
 		}
