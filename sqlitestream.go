@@ -3,6 +3,7 @@ package sqlitestream
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -97,7 +98,8 @@ func (d *DB) SyncStatus(ctx context.Context) (litestream.SyncStatus, error) {
 }
 
 // Close flushes any pending WAL to S3 (when replication is on), stops the
-// replicator, and closes the SQL handle.
+// replicator, and closes the SQL handle. All three steps always run; a
+// failed flush is returned, joined with any other error.
 //
 // Pass a fresh context — the daemon's main context is typically already
 // cancelled by shutdown time, and a cancelled context aborts the flush.
@@ -110,22 +112,20 @@ func (d *DB) Close(ctx context.Context) error {
 	if d.sql != nil {
 		serr = d.sql.Close()
 	}
-	if lerr != nil {
-		return lerr
-	}
-	return serr
+	return errors.Join(lerr, serr)
 }
 
 func (d *DB) closeLitestream(ctx context.Context) error {
+	var flushErr, storeErr error
 	if d.ldb != nil {
 		if err := d.ldb.SyncAndWait(ctx); err != nil {
-			d.logger.Warn("final flush", "err", err)
+			flushErr = fmt.Errorf("final flush: %w", err)
 		}
 	}
 	if d.store != nil {
-		return d.store.Close(ctx)
+		storeErr = d.store.Close(ctx)
 	}
-	return nil
+	return errors.Join(flushErr, storeErr)
 }
 
 // newLitestreamDB constructs a Litestream DB and attaches a replica built
