@@ -143,10 +143,70 @@ func TestSuite(t *testing.T) {
 			require.ErrorIs(t, err, sqlitestream.ErrExists)
 		})
 
+		// A failed forced restore keeps the existing file.
+		t.Run("ForceKeepsFileOnFailure", func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "out.db")
+			require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
+
+			err := sqlitestream.Restore(t.Context(), path, true,
+				sqlitestream.WithReplicaURL("file://"+t.TempDir()))
+			require.ErrorIs(t, err, sqlitestream.ErrReplicaEmpty)
+
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, "existing", string(got))
+			assert.Equal(t, []string{"out.db"}, fileNames(t, dir))
+		})
+
+		// A forced restore replaces the file and clears stale WAL/SHM and
+		// litestream state.
+		t.Run("ForceReplaces", func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "out.db")
+			replica := sqlitestream.WithReplicaURL("file://" + filepath.Join(t.TempDir(), "replica"))
+
+			db, err := sqlitestream.Open(t.Context(), path, replica)
+			require.NoError(t, err)
+			_, err = db.DB().Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)`)
+			require.NoError(t, err)
+			_, err = db.DB().Exec(`INSERT INTO t (v) VALUES (?)`, "survives")
+			require.NoError(t, err)
+			require.NoError(t, db.Close(t.Context()))
+
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				require.NoError(t, os.WriteFile(path+suffix, []byte("broken"), 0o600))
+			}
+
+			require.NoError(t, sqlitestream.Restore(t.Context(), path, true, replica))
+			assert.Equal(t, []string{"out.db"}, fileNames(t, dir))
+
+			restored, err := sqlitestream.Open(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = restored.Close(t.Context()) })
+
+			var v string
+			require.NoError(t, restored.DB().QueryRow(`SELECT v FROM t WHERE id = 1`).Scan(&v))
+			assert.Equal(t, "survives", v)
+		})
+
 		t.Run("EmptyReplica", func(t *testing.T) {
 			err := sqlitestream.Restore(t.Context(), filepath.Join(t.TempDir(), "out.db"), false,
 				sqlitestream.WithReplicaURL("file://"+t.TempDir()))
 			require.ErrorIs(t, err, sqlitestream.ErrReplicaEmpty)
 		})
 	})
+}
+
+// fileNames lists the entries in dir.
+func fileNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
