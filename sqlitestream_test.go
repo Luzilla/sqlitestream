@@ -40,6 +40,14 @@ func TestSuite(t *testing.T) {
 		assert.Equal(t, "wal", mode)
 	})
 
+	// Open fails right away when the file cannot be opened.
+	t.Run("OpenBadPath", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing-dir", "test.db")
+
+		_, err := sqlitestream.Open(t.Context(), path)
+		require.Error(t, err)
+	})
+
 	// Close is safe on a nil receiver.
 	t.Run("CloseNil", func(t *testing.T) {
 		var db *sqlitestream.DB

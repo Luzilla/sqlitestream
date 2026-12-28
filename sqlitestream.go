@@ -47,6 +47,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 		// NewStore points the db at slog.Default; put the caller's logger back.
 		ldb.SetLogger(cfg.logger)
 		if err := store.Open(ctx); err != nil {
+			_ = store.Close(ctx) // stop whatever did start
 			return nil, fmt.Errorf("open litestream store: %w", err)
 		}
 		out.ldb = ldb
@@ -60,6 +61,12 @@ func Open(ctx context.Context, path string, opts ...Option) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	out.sql = db
+
+	// sql.Open does not touch the file; ping so a bad path fails here.
+	if err := db.PingContext(ctx); err != nil {
+		_ = out.Close(ctx)
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
 	return out, nil
 }
 
