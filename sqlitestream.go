@@ -99,9 +99,10 @@ func (d *DB) SyncStatus(ctx context.Context) (litestream.SyncStatus, error) {
 	return d.ldb.SyncStatus(ctx)
 }
 
-// Close flushes any pending WAL to S3 (when replication is on), stops the
-// replicator, and closes the SQL handle. All three steps always run; a
-// failed flush is returned, joined with any other error.
+// Close closes the SQL handle, flushes any pending WAL to S3 (when
+// replication is on), and stops the replicator. The SQL handle goes first,
+// so no write can land after the final flush. All three steps always run;
+// a failed flush is returned, joined with any other error.
 //
 // Pass a fresh context — the daemon's main context is typically already
 // cancelled by shutdown time, and a cancelled context aborts the flush.
@@ -109,11 +110,11 @@ func (d *DB) Close(ctx context.Context) error {
 	if d == nil {
 		return nil
 	}
-	lerr := d.closeLitestream(ctx)
 	var serr error
 	if d.sql != nil {
 		serr = d.sql.Close()
 	}
+	lerr := d.closeLitestream(ctx)
 	return errors.Join(lerr, serr)
 }
 

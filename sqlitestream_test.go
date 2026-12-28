@@ -125,6 +125,41 @@ func TestSuite(t *testing.T) {
 		assert.Contains(t, err.Error(), "final flush")
 	})
 
+	// Every write that succeeded before Close is in the replica.
+	t.Run("CloseReplicatesAllWrites", func(t *testing.T) {
+		replica := sqlitestream.WithReplicaURL("file://" + filepath.Join(t.TempDir(), "replica"))
+		db, err := sqlitestream.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"), replica)
+		require.NoError(t, err)
+		_, err = db.DB().Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY)`)
+		require.NoError(t, err)
+
+		// Insert until Close makes the handle unusable.
+		written := make(chan int)
+		go func() {
+			n := 0
+			for {
+				if _, err := db.DB().Exec(`INSERT INTO t DEFAULT VALUES`); err != nil {
+					written <- n
+					return
+				}
+				n++
+			}
+		}()
+		time.Sleep(200 * time.Millisecond)
+		require.NoError(t, db.Close(t.Context()))
+		want := <-written
+
+		restorePath := filepath.Join(t.TempDir(), "restored.db")
+		require.NoError(t, sqlitestream.Restore(t.Context(), restorePath, false, replica))
+		restored, err := sqlitestream.Open(t.Context(), restorePath)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = restored.Close(t.Context()) })
+
+		var got int
+		require.NoError(t, restored.DB().QueryRow(`SELECT count(*) FROM t`).Scan(&got))
+		assert.Equal(t, want, got)
+	})
+
 	t.Run("restore", func(t *testing.T) {
 		t.Run("RequiresReplicaURL", func(t *testing.T) {
 			err := sqlitestream.Restore(t.Context(), filepath.Join(t.TempDir(), "out.db"), false)
