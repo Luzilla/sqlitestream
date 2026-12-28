@@ -1,6 +1,6 @@
 module github.com/luzilla/sqlitestream
 
-go 1.26.1
+go 1.26.12
 
 require (
 	github.com/benbjohnson/litestream v0.5.18
