@@ -1,3 +1,3 @@
 package main
 
-//go:generate go run entgo.io/ent/cmd/ent generate ./ent/schema
+//go:generate go tool ent generate ./ent/schema
